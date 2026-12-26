@@ -1,13 +1,102 @@
-import React, { useEffect, useState } from "react";
-import { View, Text, Pressable, StyleSheet, FlatList, ScrollView, ActivityIndicator, useWindowDimensions } from "react-native";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import {
+  View,
+  Text,
+  Pressable,
+  StyleSheet,
+  FlatList,
+  ScrollView,
+  ActivityIndicator,
+  useWindowDimensions,
+} from "react-native";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { C, S, R } from "@/src/lib/theme";
 import { useLang, ml } from "@/src/lib/i18n";
-import { fetchProductsSafe } from "@/src/lib/api";
+import { api } from "@/src/lib/api";
 import { fetchCategories, readCachedCategories } from "@/src/lib/categories";
 import ProductCard from "@/src/components/ProductCard";
+
+const PAGE = 20;
+
+/** Backend skip~180+ da 500 beradi. Narx oralig'iga bo'lib yuklaymiz. */
+const PRICE_RANGES: [number, number][] = [
+  [0, 2000],
+  [2000, 4000],
+  [4000, 6000],
+  [6000, 8000],
+  [8000, 10000],
+  [10000, 12000],
+  [12000, 15000],
+  [15000, 20000],
+  [20000, 30000],
+  [30000, 50000],
+  [50000, 100000],
+  [100000, 1_000_000_000],
+];
+
+function unwrap(data: any): any[] {
+  if (Array.isArray(data?.items)) return data.items;
+  if (Array.isArray(data?.products)) return data.products;
+  if (Array.isArray(data)) return data;
+  return [];
+}
+
+function matchCategory(p: any, catId?: string): boolean {
+  if (!catId) return true;
+  const id = String(catId);
+  const candidates: any[] = [
+    p?.category_id,
+    p?.categoryId,
+    p?.subcategory_id,
+    p?.subCategoryId,
+    p?.cat_id,
+    p?.category?.id,
+    p?.category,
+  ];
+  if (Array.isArray(p?.categories)) {
+    for (const c of p.categories) candidates.push(c?.id ?? c);
+  }
+  if (Array.isArray(p?.category_ids)) {
+    for (const c of p.category_ids) candidates.push(c);
+  }
+  return candidates.some((x) => x != null && String(x) === id);
+}
+
+async function fetchPage(opts: {
+  category_id?: string;
+  seller_id?: string;
+  sort?: string;
+  limit: number;
+  skip: number;
+  min_price?: number;
+  max_price?: number;
+}): Promise<{ items: any[]; total: number; ok: boolean }> {
+  const q: string[] = [
+    `limit=${opts.limit}`,
+    `skip=${opts.skip}`,
+    `sort=${encodeURIComponent(opts.sort || "new")}`,
+  ];
+  if (opts.category_id) q.push(`category_id=${encodeURIComponent(opts.category_id)}`);
+  if (opts.seller_id) q.push(`seller_id=${encodeURIComponent(opts.seller_id)}`);
+  if (opts.min_price != null) q.push(`min_price=${opts.min_price}`);
+  if (opts.max_price != null) q.push(`max_price=${opts.max_price}`);
+
+  for (const skipAuth of [true, false]) {
+    try {
+      const data = await api(`/products?${q.join("&")}`, { skipAuth });
+      return {
+        items: unwrap(data),
+        total: Number(data?.total) || 0,
+        ok: true,
+      };
+    } catch {
+      /* next */
+    }
+  }
+  return { items: [], total: 0, ok: false };
+}
 
 export default function CategoryPage() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -21,10 +110,18 @@ export default function CategoryPage() {
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [title, setTitle] = useState("");
+  const [total, setTotal] = useState(0);
+  const [hint, setHint] = useState("");
+
+  const seenRef = useRef(new Set<string>());
+  const itemsRef = useRef<any[]>([]);
+  const totalRef = useRef(0);
+  const reqIdRef = useRef(0);
 
   const isSeller = id?.startsWith("seller-");
   const sellerId = isSeller ? id!.replace("seller-", "") : null;
   const isAll = id === "all";
+  const categoryId = !isSeller && !isAll ? String(sub || id) : undefined;
 
   const cols = Math.min(6, Math.max(2, Math.floor(width / 220)));
   const cardW = (Math.min(width, 1200) - S.lg * 2 - S.md * (cols - 1)) / cols;
@@ -51,82 +148,212 @@ export default function CategoryPage() {
     };
   }, [id, lang, isSeller, isAll]);
 
-  useEffect(() => {
-    let active = true;
+  const publish = (batch: any[]) => {
+    if (!batch.length) return 0;
+    const add: any[] = [];
+    for (const p of batch) {
+      const pid = String(p?.id || "");
+      if (!pid || seenRef.current.has(pid)) continue;
+      seenRef.current.add(pid);
+      add.push(p);
+    }
+    if (add.length) {
+      itemsRef.current = [...itemsRef.current, ...add];
+      setItems([...itemsRef.current]);
+    }
+    return add.length;
+  };
+
+  const reached = () =>
+    totalRef.current > 0 && itemsRef.current.length >= totalRef.current;
+
+  const loadRange = async (
+    fresh: () => boolean,
+    extra: {
+      category_id?: string;
+      seller_id?: string;
+      min_price?: number;
+      max_price?: number;
+      sort?: string;
+    },
+    maxSkip = 120
+  ) => {
+    let skip = 0;
+    let fails = 0;
+    while (fresh() && skip <= maxSkip && fails < 3 && !reached()) {
+      const r = await fetchPage({
+        ...extra,
+        limit: PAGE,
+        skip,
+        sort: extra.sort || "new",
+      });
+      if (!fresh()) return;
+      if (r.total > 0 && !extra.min_price && !extra.max_price && !extra.seller_id) {
+        // faqat asosiy so'rovdan total olamiz
+        totalRef.current = Math.max(totalRef.current, r.total);
+        setTotal(totalRef.current);
+      }
+      if (!r.ok) {
+        fails++;
+        skip += PAGE;
+        continue;
+      }
+      fails = 0;
+      publish(r.items);
+      if (r.items.length === 0) break;
+      skip += PAGE;
+      if (r.items.length < PAGE) break;
+    }
+  };
+
+  const loadAll = useCallback(async () => {
+    const rid = ++reqIdRef.current;
+    const fresh = () => reqIdRef.current === rid;
+
+    seenRef.current = new Set();
+    itemsRef.current = [];
+    totalRef.current = 0;
+    setItems([]);
+    setTotal(0);
     setLoading(true);
     setLoadingMore(false);
-    setItems([]);
-    (async () => {
-      try {
-        const all: any[] = [];
-        const seen = new Set<string>();
-        const pageSize = 6;
-        let totalCount = Number.POSITIVE_INFINITY;
-        let skip = 0;
-        let emptyStreak = 0;
-        let firstBatch = true;
+    setHint("");
 
-        while (active && all.length < totalCount && skip < 2000) {
-          const r = await fetchProductsSafe({
-            sort: "new",
-            limit: pageSize,
-            skip,
-            seller_id: isSeller ? String(sellerId) : undefined,
-            category_id: !isSeller && !isAll ? String(sub || id) : undefined,
-          });
-          const list = Array.isArray(r?.items) ? r.items : [];
-          if (typeof r?.total === "number" && r.total > 0) {
-            totalCount = r.total;
-          }
-          if (!list.length) {
-            emptyStreak++;
-            if (emptyStreak >= 2) break;
-            skip += pageSize;
-            continue;
-          }
-          emptyStreak = 0;
-          const before = all.length;
-          for (const p of list) {
-            const pid = String(p?.id || "");
-            if (!pid || seen.has(pid)) continue;
-            seen.add(pid);
-            all.push(p);
-          }
-          if (!active) return;
+    try {
+      // 1) Oddiy yuklash (skip past — ishlaydi)
+      setHint("Yuklanmoqda...");
+      await loadRange(
+        fresh,
+        {
+          category_id: categoryId,
+          seller_id: isSeller ? String(sellerId) : undefined,
+          sort: "new",
+        },
+        150
+      );
 
-          setItems([...all]);
-          if (firstBatch) {
-            setLoading(false);
-            firstBatch = false;
-            if (all.length < totalCount) setLoadingMore(true);
-          }
+      if (fresh()) {
+        setLoading(false);
+        if (!reached()) setLoadingMore(true);
+      }
 
-          if (isAll) setTitle("Hammasi");
-          if (isSeller && all[0]) setTitle("Do'kon");
-
-          if (all.length === before) skip += pageSize;
-          else skip = all.length;
-
-          if (all.length >= totalCount) break;
-          if (active) setLoadingMore(true);
-        }
-        if (!active) return;
-        setItems([...all]);
-        if (isAll) setTitle("Hammasi");
-        if (isSeller && all[0]) setTitle("Do'kon");
-      } catch {
-        if (active) setItems([]);
-      } finally {
-        if (active) {
-          setLoading(false);
-          setLoadingMore(false);
+      // 2) Total hali noma'lum bo'lsa — 1-sahifadan olish
+      if (fresh() && totalRef.current === 0 && categoryId) {
+        const r = await fetchPage({
+          category_id: categoryId,
+          limit: 1,
+          skip: 0,
+          sort: "new",
+        });
+        if (r.total > 0) {
+          totalRef.current = r.total;
+          setTotal(r.total);
         }
       }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [id, sub, isAll, isSeller, sellerId]);
+
+      // 3) NARX ORALIG'I — asosiy yechim (skip past qoladi)
+      if (fresh() && !reached() && categoryId) {
+        setHint("Narx bo'yicha to'ldirilmoqda...");
+        for (const [minP, maxP] of PRICE_RANGES) {
+          if (!fresh() || reached()) break;
+          await loadRange(
+            fresh,
+            {
+              category_id: categoryId,
+              min_price: minP,
+              max_price: maxP,
+              sort: "new",
+            },
+            80
+          );
+        }
+      }
+
+      // 4) Sotuvchilar bo'yicha
+      if (fresh() && !reached() && categoryId) {
+        setHint("Sotuvchilar bo'yicha...");
+        const sellers = [
+          ...new Set(
+            itemsRef.current
+              .map((p) => p?.seller_id)
+              .filter(Boolean)
+              .map(String)
+          ),
+        ];
+        for (const sid of sellers) {
+          if (!fresh() || reached()) break;
+          await loadRange(
+            fresh,
+            { seller_id: sid, sort: "new" },
+            200
+          );
+          // seller mahsulotlaridan faqat shu kategoriya
+          // publish allaqachon hammasi qo'shadi — filter kerak
+        }
+        // seller yuklashda category filter yo'q edi — ortiqcha mahsulot qo'shilgan bo'lishi mumkin
+        // qayta filter
+        if (categoryId) {
+          const filtered = itemsRef.current.filter((p) => matchCategory(p, categoryId));
+          if (filtered.length !== itemsRef.current.length) {
+            seenRef.current = new Set(filtered.map((p) => String(p.id)));
+            itemsRef.current = filtered;
+            setItems([...filtered]);
+          }
+        }
+        // seller + category birga
+        for (const sid of sellers) {
+          if (!fresh() || reached()) break;
+          await loadRange(
+            fresh,
+            { seller_id: sid, category_id: categoryId, sort: "new" },
+            100
+          );
+        }
+      }
+
+      // 5) Boshqa sort + past skip
+      if (fresh() && !reached() && categoryId) {
+        setHint("Qo'shimcha sort...");
+        for (const sort of ["mix", "cheap", "expensive", "popular"]) {
+          if (!fresh() || reached()) break;
+          await loadRange(fresh, { category_id: categoryId, sort }, 100);
+        }
+      }
+
+      // 6) Global + client filter (subcategory ham)
+      if (fresh() && !reached() && categoryId) {
+        setHint("Yakuniy tekshiruv...");
+        for (const sort of ["new", "mix"]) {
+          if (!fresh() || reached()) break;
+          let skip = 0;
+          let fails = 0;
+          while (fresh() && skip < 400 && fails < 4 && !reached()) {
+            const r = await fetchPage({ limit: 25, skip, sort });
+            if (!r.ok) {
+              fails++;
+              skip += 25;
+              continue;
+            }
+            fails = 0;
+            publish(r.items.filter((p) => matchCategory(p, categoryId)));
+            if (!r.items.length) break;
+            skip += 25;
+            if (r.items.length < 25) break;
+          }
+        }
+      }
+    } finally {
+      if (fresh()) {
+        setLoading(false);
+        setLoadingMore(false);
+        setHint("");
+      }
+    }
+  }, [categoryId, isSeller, sellerId]);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
 
   const subCats = cats.filter((c) => c.parent_id === id);
 
@@ -151,7 +378,11 @@ export default function CategoryPage() {
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={{ paddingHorizontal: S.lg, gap: S.sm, alignItems: "center" }}
           >
-            <Pressable testID="category-sub-all" style={[st.chip, !sub && st.chipActive]} onPress={() => setSub(null)}>
+            <Pressable
+              testID="category-sub-all"
+              style={[st.chip, !sub && st.chipActive]}
+              onPress={() => setSub(null)}
+            >
               <Text style={[st.chipTxt, !sub && { color: "#fff" }]}>{t("all")}</Text>
             </Pressable>
             {subCats.map((c) => (
@@ -161,17 +392,36 @@ export default function CategoryPage() {
                 style={[st.chip, sub === c.id && st.chipActive]}
                 onPress={() => setSub(c.id)}
               >
-                <Text style={[st.chipTxt, sub === c.id && { color: "#fff" }]}>{ml(c.name, lang)}</Text>
+                <Text style={[st.chipTxt, sub === c.id && { color: "#fff" }]}>
+                  {ml(c.name, lang)}
+                </Text>
               </Pressable>
             ))}
           </ScrollView>
         </View>
       )}
 
-      <View style={{ paddingHorizontal: S.lg, paddingVertical: S.sm }}>
-        <View style={[st.chip, st.chipActive, { alignSelf: "flex-start" }]}>
+      <View
+        style={{
+          paddingHorizontal: S.lg,
+          paddingVertical: S.sm,
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 8,
+          flexWrap: "wrap",
+        }}
+      >
+        <View style={[st.chip, st.chipActive]}>
           <Text style={[st.chipTxt, { color: "#fff" }]}>Hammasi</Text>
         </View>
+        {total > 0 && (
+          <Text style={{ color: C.muted, fontSize: 12, fontWeight: "600" }}>
+            {items.length}/{total}
+          </Text>
+        )}
+        {!!hint && (
+          <Text style={{ color: C.brandDark, fontSize: 12, fontWeight: "700" }}>{hint}</Text>
+        )}
       </View>
 
       {loading && items.length === 0 ? (
@@ -184,7 +434,7 @@ export default function CategoryPage() {
           key={cols}
           testID="category-products-list"
           data={items}
-          keyExtractor={(p) => p.id}
+          keyExtractor={(p, i) => p?.id || `p-${i}`}
           numColumns={cols}
           columnWrapperStyle={{
             paddingHorizontal: S.lg,
@@ -205,18 +455,33 @@ export default function CategoryPage() {
             </View>
           )}
           ListFooterComponent={
-            loadingMore ? (
+            loading || loadingMore ? (
               <View style={st.footerLoad}>
                 <ActivityIndicator color={C.brand} />
-                <Text style={st.loadTxt}>Yana mahsulotlar yuklanmoqda...</Text>
+                <Text style={st.loadTxt}>
+                  Yuklanmoqda... ({items.length}
+                  {total ? ` / ${total}` : ""})
+                </Text>
               </View>
             ) : (
-              <View style={{ height: S.xl }} />
+              <View style={{ paddingVertical: 16, alignItems: "center", gap: 8 }}>
+                <Text style={[st.loadTxt, { textAlign: "center" }]}>
+                  Jami {items.length}
+                  {total ? ` / ${total}` : ""} ta mahsulot
+                </Text>
+                {total > 0 && items.length < total && (
+                  <Pressable onPress={loadAll} style={st.retryBtn}>
+                    <Text style={st.retryTxt}>Qayta yuklash</Text>
+                  </Pressable>
+                )}
+              </View>
             )
           }
           ListEmptyComponent={
             !loading ? (
-              <Text style={{ textAlign: "center", color: C.muted, marginTop: 60 }}>Mahsulotlar yo'q</Text>
+              <Text style={{ textAlign: "center", color: C.muted, marginTop: 60 }}>
+                Mahsulotlar yo'q
+              </Text>
             ) : null
           }
         />
@@ -265,19 +530,14 @@ const st = StyleSheet.create({
   },
   chipActive: { backgroundColor: C.inverse, borderColor: C.inverse },
   chipTxt: { fontSize: 13, fontWeight: "600", color: C.onTertiary },
-  centerLoad: {
-    marginTop: 60,
-    alignItems: "center",
-    gap: 12,
+  centerLoad: { marginTop: 60, alignItems: "center", gap: 12 },
+  footerLoad: { paddingVertical: 20, alignItems: "center", gap: 8 },
+  loadTxt: { fontSize: 13, color: C.muted, fontWeight: "600" },
+  retryBtn: {
+    backgroundColor: C.brandDark,
+    borderRadius: R.sm,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
   },
-  footerLoad: {
-    paddingVertical: 20,
-    alignItems: "center",
-    gap: 8,
-  },
-  loadTxt: {
-    fontSize: 13,
-    color: C.muted,
-    fontWeight: "600",
-  },
+  retryTxt: { color: "#fff", fontWeight: "800", fontSize: 13 },
 });

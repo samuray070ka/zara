@@ -317,28 +317,24 @@ export default function Seller() {
       });
   }, [cats]);
 
-  // Yangi (tasdiqlanmagan) + bugungi → "Bugungi" tab
-  // Tasdiqlangan / eski → "Tarix" tab
+  // Qabul/rad qilinmagan (status=new) → doim "Bugungi"da qoladi (sana muhim emas)
+  // Qabul yoki rad qilingandan keyin → "Tarix"
   const todayOrders = useMemo(() => {
-    const day = todayKey();
     return (orders || []).filter((o) => {
-      if (o.status !== "new") return false;
-      // faqat bugungi yaratilgan yangi buyurtmalar
-      const od = localDayKey(o.created_at);
-      return !od || od === day;
+      const s = String(o?.status || "new").toLowerCase();
+      return s === "new" || s === "" || s === "pending";
     });
   }, [orders]);
 
   const historyOrders = useMemo(() => {
-    const day = todayKey();
     return (orders || []).filter((o) => {
-      // sotuvchi rad etgan buyurtmalar paneldan olib tashlansin
-      if (o.status === "seller_rejected") return false;
-      // tasdiqlangan va undan keyingi holatlar — tarix
-      if (o.status !== "new") return true;
-      // kechagi hali "new" qolganlar ham tarixda ko'rinsin (yo'qolmasin)
-      const od = localDayKey(o.created_at);
-      return od && od !== day;
+      const s = String(o?.status || "new").toLowerCase();
+      // rad etilganlar paneldan yashirinadi
+      if (s === "seller_rejected") return false;
+      // hali qabul/rad qilinmagan — Bugungi tabda
+      if (s === "new" || s === "" || s === "pending") return false;
+      // confirmed / packing / courier / delivered / cancelled — tarix
+      return true;
     });
   }, [orders]);
 
@@ -1598,7 +1594,7 @@ export default function Seller() {
             <View style={st.infoNote}>
               <Ionicons name="calendar" size={16} color={C.onBrandSoft} />
               <Text style={st.infoNoteTxt}>
-                Faqat bugungi yangi buyurtmalar. Qabul qilsangiz — «Tarix» bo'limiga o'tadi.
+                Qabul yoki rad qilinmagan buyurtmalar shu yerda. Qabul/rad qilgach — «Tarix»ga o'tadi.
               </Text>
             </View>
             {loading && todayOrders.length === 0 && (
