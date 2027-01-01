@@ -33,6 +33,21 @@ const SECTIONS = [
 ];
 
 const ORDER_STATUSES = ["new", "confirmed", "packing", "courier", "seller_rejected", "delivered", "cancelled"];
+
+/** Bir xil checkout guruhi (group_id yoki #1040-1 → 1040) */
+function orderGroupKey(o: any): string {
+  if (o?.group_id) return String(o.group_id);
+  const num = String(o?.number || "");
+  const m = num.match(/#?(\d+)/);
+  if (m) return m[1];
+  return String(o?.id || Math.random());
+}
+function orderBaseNumber(o: any): string {
+  const num = String(o?.number || "");
+  const m = num.match(/#?(\d+)/);
+  return m ? `#${m[1]}` : num || "—";
+}
+
 const ST_LABEL: Record<string, string> = { new: "Yangi", confirmed: "Tasdiqlandi", packing: "Yig'ilmoqda", courier: "Kuryerda", seller_rejected: "Sotuvchi rad etdi", delivered: "Yetkazildi", cancelled: "Bekor" };
 
 function buildMapHtml(markers: any[]) {
@@ -362,7 +377,33 @@ const [dashboardResetConfirmText, setDashboardResetConfirmText] = useState("");
       }
       if (s === "orders") {
         const data = await api("/admin/orders");
-        if (alive()) setOrders(Array.isArray(data) ? data : []);
+        let list = Array.isArray(data) ? data : [];
+        // seller_id → do'kon nomi (frontend)
+        try {
+          const sellers = await api("/admin/users?role=seller");
+          const shopMap: Record<string, string> = {};
+          for (const u of Array.isArray(sellers) ? sellers : []) {
+            const si = u?.seller_info || {};
+            const name =
+              String(si.shop_name || "").trim() ||
+              `${u?.first_name || ""} ${u?.last_name || ""}`.trim() ||
+              String(u?.phone || "").trim() ||
+              "Do'kon";
+            if (u?.id) shopMap[String(u.id)] = name;
+          }
+          list = list.map((o: any) => ({
+            ...o,
+            shop_name:
+              o.shop_name ||
+              o.seller_name ||
+              shopMap[String(o.seller_id || "")] ||
+              (o.items && o.items[0] && (o.items[0].shop_name || o.items[0].seller_name)) ||
+              "Do'kon",
+          }));
+        } catch {
+          /* shop map ixtiyoriy */
+        }
+        if (alive()) setOrders(list);
       }
       if (s === "products" || s === "flash") {
         // Sotuvchi o'chirgan ID larni yangilash
@@ -811,6 +852,33 @@ const defaultEtaDays = parseInt(String(settings?.default_delivery_eta_days ?? "0
 const getEtaInputValue = (order: any) =>
   etaDrafts[order.id] ?? String(order.delivery_eta_days ?? (defaultEtaDays || ""));
 
+  const groupedOrders = useMemo(() => {
+    const map = new Map<string, any[]>();
+    for (const o of orders || []) {
+      const k = orderGroupKey(o);
+      if (!map.has(k)) map.set(k, []);
+      map.get(k)!.push(o);
+    }
+    const groups = Array.from(map.entries()).map(([key, parts]) => {
+      parts.sort((a, b) => String(a.number || "").localeCompare(String(b.number || "")));
+      const total = parts.reduce((s, p) => s + (Number(p.total) || 0), 0);
+      const head = parts[0] || {};
+      return {
+        key,
+        baseNumber: orderBaseNumber(head),
+        client_name: head.client_name,
+        client_phone: head.client_phone,
+        address_text: head.address_text,
+        created_at: head.created_at,
+        total,
+        parts,
+        shopCount: parts.length,
+      };
+    });
+    groups.sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+    return groups;
+  }, [orders]);
+
 const normalizedProdSearch = prodSearch.trim().toLowerCase();
 
 const productSearchBlob = (p: any) => {
@@ -1116,106 +1184,147 @@ const visibleProducts = useMemo(() => {
             <SectionLoader label="Buyurtmalar yuklanmoqda..." />
           ) : orders.length === 0 ? (
             <EmptyState title="Buyurtmalar topilmadi" subtitle="Yangi buyurtmalar kelganda shu yerda ko'rinadi." />
-          ) : orders.map((o) => (
-          <View key={o.id} style={st.card}>
+          ) : groupedOrders.map((g) => (
+          <View key={g.key} style={st.card}>
             <View style={st.rowBetween}>
-              <Text style={st.bold}>{o.number} • {o.client_name}</Text>
-              <Text style={{ fontWeight: "900", color: C.brandDark }}>{fmt(o.total)}</Text>
+              <Text style={st.bold}>{g.baseNumber} • {g.client_name}</Text>
+              <Text style={{ fontWeight: "900", color: C.brandDark }}>{fmt(g.total)}</Text>
             </View>
-            <Text style={st.meta}>{o.client_phone} • {o.address_text}</Text>
-            <View style={{ flexDirection: "row", gap: S.sm, marginTop: S.sm, alignItems: "center" }}>
-              <TextInput
-                testID={`admin-eta-${o.id}`}
-                style={[st.input, { width: 120 }]}
-                keyboardType="numeric"
-                value={getEtaInputValue(o)}
-                onChangeText={(v) => setEtaDrafts((prev) => ({ ...prev, [o.id]: v }))}
-                placeholder={defaultEtaDays ? `Necha kun (${defaultEtaDays})` : "Necha kun"}
-                placeholderTextColor={C.muted}
-              />
-              <Pressable style={[st.actBtn, { backgroundColor: C.inverse }]} onPress={() => saveOrderEta(o.id)}>
-                <Text style={st.actTxt}>Muddatni saqlash</Text>
-              </Pressable>
-            </View>
-            {!!o.returned_items_count && <Text style={st.returnAlert}>Qaytgan mahsulotlar: {o.returned_items_count} ta</Text>}
-            {(o.seller_payment_received_at || o.seller_payment_confirmed || o.payment_received_by_seller) && (
-              <Text style={{ color: C.success, fontSize: 12, fontWeight: "800", marginTop: 6 }}>
-                ✓ Sotuvchi pul olganini tasdiqladi
-                {o.seller_payment_received_at ? ` • ${new Date(o.seller_payment_received_at).toLocaleString()}` : ""}
-              </Text>
-            )}
-            <View style={{ marginTop: S.sm, gap: 6 }}>
-              {(o.items || []).map((item: any, idx: number) => (
-                <View key={`${o.id}-${idx}`} style={st.adminItemRow}>
-                  <Text style={st.adminItemTxt}>• {ml(item.name, lang)}{item.variation ? ` (${item.variation})` : ""} × {item.qty}</Text>
-                  {item.delivery_status === "returned" && (
-                    <View style={st.returnMiniBadge}>
-                      <Text style={st.returnMiniBadgeTxt}>Qaytgan</Text>
-                    </View>
-                  )}
-                </View>
-              ))}
-            </View>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginTop: S.sm }}>
-              <Pressable
-                testID={`admin-order-${o.id}-status-lock`}
-                onPress={() =>
-                  setStatusUnlocked((prev) => ({
-                    ...prev,
-                    [o.id]: !prev[o.id],
-                  }))
-                }
+            <Text style={st.meta}>{g.client_phone} • {g.address_text}</Text>
+            <Text style={[st.meta, { fontWeight: "800", color: C.brandDark, marginTop: 4 }]}>
+              🏪 {g.shopCount} ta do'kon
+            </Text>
+            {g.parts.map((o: any) => (
+              <View
+                key={o.id}
                 style={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: 18,
-                  backgroundColor: statusUnlocked[o.id] ? C.brandSoft : C.tertiary,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  borderWidth: 1,
-                  borderColor: statusUnlocked[o.id] ? C.brandDark : C.border,
+                  marginTop: S.md,
+                  paddingTop: S.sm,
+                  borderTopWidth: 1,
+                  borderTopColor: C.border,
                 }}
               >
-                <Ionicons
-                  name={statusUnlocked[o.id] ? "eye" : "eye-off"}
-                  size={18}
-                  color={statusUnlocked[o.id] ? C.brandDark : C.muted}
-                />
-              </Pressable>
-              <Text style={{ fontSize: 11, color: C.muted, fontWeight: "700", flexShrink: 1 }}>
-                {statusUnlocked[o.id] ? "Status o'zgartirish ochiq" : "Status yopiq — ko'zni bosing"}
-              </Text>
-            </View>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, marginTop: 8 }}>
-              {ORDER_STATUSES.map((s) => {
-                const unlocked = !!statusUnlocked[o.id];
-                const isCurrent = o.status === s;
-                return (
+                <View style={st.rowBetween}>
+                  <Text style={{ fontWeight: "900", color: C.onSurface, fontSize: 13, flex: 1 }}>
+                    🏪 {o.shop_name || o.seller_name || "Do'kon"}
+                    {o.number ? `  (${o.number})` : ""}
+                  </Text>
+                  <Text style={{ fontWeight: "800", color: C.brandDark, fontSize: 13 }}>{fmt(o.total)}</Text>
+                </View>
+                <View style={{ flexDirection: "row", gap: S.sm, marginTop: S.sm, alignItems: "center" }}>
+                  <TextInput
+                    testID={`admin-eta-${o.id}`}
+                    style={[st.input, { width: 120 }]}
+                    keyboardType="numeric"
+                    value={getEtaInputValue(o)}
+                    onChangeText={(v) => setEtaDrafts((prev) => ({ ...prev, [o.id]: v }))}
+                    placeholder={defaultEtaDays ? `Necha kun (${defaultEtaDays})` : "Necha kun"}
+                    placeholderTextColor={C.muted}
+                  />
+                  <Pressable style={[st.actBtn, { backgroundColor: C.inverse }]} onPress={() => saveOrderEta(o.id)}>
+                    <Text style={st.actTxt}>Muddatni saqlash</Text>
+                  </Pressable>
+                </View>
+                {!!o.returned_items_count && (
+                  <Text style={st.returnAlert}>Qaytgan mahsulotlar: {o.returned_items_count} ta</Text>
+                )}
+                {(o.seller_payment_received_at || o.seller_payment_confirmed || o.payment_received_by_seller) && (
+                  <Text style={{ color: C.success, fontSize: 12, fontWeight: "800", marginTop: 6 }}>
+                    ✓ Sotuvchi pul olganini tasdiqladi
+                    {o.seller_payment_received_at
+                      ? ` • ${new Date(o.seller_payment_received_at).toLocaleString()}`
+                      : ""}
+                  </Text>
+                )}
+                <View style={{ marginTop: S.sm, gap: 6 }}>
+                  {(o.items || []).map((item: any, idx: number) => (
+                    <View key={`${o.id}-${idx}`} style={st.adminItemRow}>
+                      <Text style={st.adminItemTxt}>
+                        • {ml(item.name, lang)}
+                        {item.variation ? ` (${item.variation})` : ""} × {item.qty}
+                      </Text>
+                      {item.delivery_status === "returned" && (
+                        <View style={st.returnMiniBadge}>
+                          <Text style={st.returnMiniBadgeTxt}>Qaytgan</Text>
+                        </View>
+                      )}
+                    </View>
+                  ))}
+                </View>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginTop: S.sm }}>
                   <Pressable
-                    key={s}
-                    testID={`admin-order-${o.id}-status-${s}`}
-                    disabled={!unlocked || isCurrent}
-                    style={[
-                      st.miniChip,
-                      isCurrent && { backgroundColor: C.brandDark, borderColor: C.brandDark },
-                      !unlocked && { opacity: 0.45 },
-                    ]}
-                    onPress={async () => {
-                      if (!unlocked || isCurrent) return;
-                      await api(`/admin/orders/${o.id}/status`, { method: "POST", body: { status: s } }).catch(() => {});
-                      // O'zgartirgach yana yopib qo'yamiz — tasodifiy bosishdan himoya
-                      setStatusUnlocked((prev) => ({ ...prev, [o.id]: false }));
-                      load("orders");
+                    testID={`admin-order-${o.id}-status-lock`}
+                    onPress={() =>
+                      setStatusUnlocked((prev) => ({
+                        ...prev,
+                        [o.id]: !prev[o.id],
+                      }))
+                    }
+                    style={{
+                      width: 36,
+                      height: 36,
+                      borderRadius: 18,
+                      backgroundColor: statusUnlocked[o.id] ? C.brandSoft : C.tertiary,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      borderWidth: 1,
+                      borderColor: statusUnlocked[o.id] ? C.brandDark : C.border,
                     }}
                   >
-                    <Text style={[st.miniChipTxt, isCurrent && { color: "#fff" }]}>{ST_LABEL[s]}</Text>
+                    <Ionicons
+                      name={statusUnlocked[o.id] ? "eye" : "eye-off"}
+                      size={18}
+                      color={statusUnlocked[o.id] ? C.brandDark : C.muted}
+                    />
                   </Pressable>
-                );
-              })}
-            </ScrollView>
+                  <Text style={{ fontSize: 11, color: C.muted, fontWeight: "700", flexShrink: 1 }}>
+                    {statusUnlocked[o.id] ? "Status o'zgartirish ochiq" : "Status yopiq — ko'zni bosing"}
+                    {o.status ? ` • ${o.status}` : ""}
+                  </Text>
+                </View>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ gap: 6, marginTop: 8 }}
+                >
+                  {ORDER_STATUSES.map((s) => {
+                    const unlocked = !!statusUnlocked[o.id];
+                    const isCurrent = o.status === s;
+                    return (
+                      <Pressable
+                        key={s}
+                        testID={`admin-order-${o.id}-status-${s}`}
+                        disabled={!unlocked || isCurrent}
+                        style={[
+                          st.miniChip,
+                          isCurrent && { backgroundColor: C.brandDark, borderColor: C.brandDark },
+                          !unlocked && { opacity: 0.45 },
+                        ]}
+                        onPress={async () => {
+                          if (!unlocked || isCurrent) return;
+                          await api(`/admin/orders/${o.id}/status`, {
+                            method: "POST",
+                            body: { status: s },
+                          }).catch(() => {});
+                          load("orders");
+                        }}
+                      >
+                        <Text
+                          style={[
+                            st.miniChipTxt,
+                            isCurrent && { color: "#fff" },
+                          ]}
+                        >
+                          {ST_LABEL[s] || s}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+            ))}
           </View>
-        ))
-        )}
+          )))}
 
         {sec === "rejected_orders" && (
           loadingSec === "rejected_orders" ? (
