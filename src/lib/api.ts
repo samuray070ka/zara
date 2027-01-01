@@ -1,4 +1,4 @@
-const BASE = "https://last-zara-back.fly.dev";
+const BASE = "https://zara-back.onrender.com";
 
 let _token: string | null = null;
 export const setToken = (t: string | null) => {
@@ -66,6 +66,31 @@ export async function api(
     throw err;
   }
   return data;
+}
+
+// Ro'yxatda rasmsiz kelgan mahsulotlarning rasmini bittalab so'rab oladi (4 tadan)
+async function fillImages(items: any[], signal?: AbortSignal) {
+  const missing = items.filter(
+    (p) => p?.id && !p.preview_image && !p.image && !p.images?.length
+  );
+  for (let i = 0; i < missing.length; i += 4) {
+    await Promise.all(
+      missing.slice(i, i + 4).map(async (p) => {
+        try {
+          const full = await api(`/products/${p.id}`, { signal, skipAuth: true });
+          const src = full?.preview_image || full?.image || full?.images?.[0];
+          if (src) {
+            p.image = src;
+            p.preview_image = src;
+            p.images = full.images?.length ? full.images : [src];
+          }
+        } catch {
+          // rasm olinmasa mahsulot rasmsiz ko'rsatiladi
+        }
+      })
+    );
+  }
+  return items;
 }
 
 export async function fetchProductsSafe(opts: {
@@ -158,20 +183,20 @@ export async function fetchProductsSafe(opts: {
           break;
         }
       }
-      return { items: items.slice(0, want), total };
+      return { items: await fillImages(items.slice(0, want), opts.signal), total };
     }
   } catch {}
 
   try {
     const r = await tryAuthModes(10, skip0);
     if (r.items.length)
-      return { items: r.items.slice(0, want), total: r.total || r.items.length };
+      return { items: await fillImages(r.items.slice(0, want), opts.signal), total: r.total || r.items.length };
   } catch {}
 
   try {
     const r = await tryAuthModes(5, skip0);
     if (r.items.length)
-      return { items: r.items.slice(0, want), total: r.total || r.items.length };
+      return { items: await fillImages(r.items.slice(0, want), opts.signal), total: r.total || r.items.length };
   } catch {}
 
   return { items: [], total: 0 };

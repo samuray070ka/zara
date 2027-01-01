@@ -36,6 +36,33 @@ const PRICE_RANGES: [number, number][] = [
   [100000, 1_000_000_000],
 ];
 
+// Rasmsiz kelgan mahsulotlarning rasmini alohida olib kelish (bir vaqtda ko'pi bilan 4 ta)
+const isImg = (s: any) => typeof s === "string" && s.trim().length > 10;
+const hasImage = (p: any) => isImg(p?.preview_image) || isImg(p?.image) || isImg(p?.images?.[0]);
+const imageCache = new Map<string, string[]>();
+let running = 0;
+const waiting: (() => void)[] = [];
+
+async function loadImages(id: string, needed: () => boolean): Promise<string[]> {
+  const cached = imageCache.get(id);
+  if (cached) return cached;
+  if (running >= 4) await new Promise<void>((resolve) => waiting.push(resolve));
+  else running++;
+  try {
+    if (!needed()) return [];
+    const full = await api(`/products/${id}`, { skipAuth: true });
+    const images: string[] = [...(full?.images || []), full?.preview_image, full?.image].filter(isImg);
+    if (images.length) imageCache.set(id, images);
+    return images;
+  } catch {
+    return [];
+  } finally {
+    const next = waiting.shift();
+    if (next) next();
+    else running--;
+  }
+}
+
 function unwrap(data: any): any[] {
   if (Array.isArray(data?.items)) return data.items;
   if (Array.isArray(data?.products)) return data.products;
@@ -148,6 +175,23 @@ export default function CategoryPage() {
     };
   }, [id, lang, isSeller, isAll]);
 
+  const fillImages = (list: any[]) => {
+    const rid = reqIdRef.current;
+    list
+      .filter((p) => !hasImage(p))
+      .forEach(async (p) => {
+        const pid = String(p.id);
+        const needed = () =>
+          reqIdRef.current === rid && itemsRef.current.some((x) => String(x.id) === pid);
+        const images = await loadImages(pid, needed);
+        if (!images.length || !needed()) return;
+        itemsRef.current = itemsRef.current.map((x) =>
+          String(x.id) === pid ? { ...x, images, image: images[0], preview_image: images[0] } : x
+        );
+        setItems(itemsRef.current);
+      });
+  };
+
   const publish = (batch: any[]) => {
     if (!batch.length) return 0;
     const add: any[] = [];
@@ -160,6 +204,7 @@ export default function CategoryPage() {
     if (add.length) {
       itemsRef.current = [...itemsRef.current, ...add];
       setItems([...itemsRef.current]);
+      fillImages(add);
     }
     return add.length;
   };

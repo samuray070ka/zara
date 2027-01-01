@@ -26,6 +26,39 @@ const _homeMem: {
 } = { at: 0 };
 const HOME_MEM_TTL_MS = 30_000;
 
+// Rasmsiz kelgan mahsulotlarning rasmini bittalab olib kelish (bir vaqtda 4 ta)
+const isImg = (s: any) => typeof s === "string" && s.trim().length > 10;
+const hasImage = (p: any) => isImg(p?.preview_image) || isImg(p?.image) || isImg(p?.images?.[0]);
+const imageCache = new Map<string, string[]>();
+
+async function fillImages(
+  list: any[],
+  onImage: (id: string, patch: any) => void,
+  active: () => boolean
+) {
+  const missing = list.filter((p) => p?.id && !hasImage(p));
+  for (let i = 0; i < missing.length && active(); i += 4) {
+    await Promise.all(
+      missing.slice(i, i + 4).map(async (p) => {
+        const id = String(p.id);
+        let images = imageCache.get(id);
+        if (!images) {
+          try {
+            const full = await api(`/products/${id}`, { skipAuth: true });
+            images = [...(full?.images || []), full?.preview_image, full?.image].filter(isImg);
+            if (images.length) imageCache.set(id, images);
+          } catch {
+            return;
+          }
+        }
+        if (images.length && active()) {
+          onImage(id, { images, image: images[0], preview_image: images[0] });
+        }
+      })
+    );
+  }
+}
+
 function shuffleArray<T>(arr: T[]): T[] {
   const a = [...arr];
   for (let i = a.length - 1; i > 0; i--) {
@@ -267,6 +300,17 @@ export default function Home() {
             setRecs(list);
             _homeMem.recs = list;
             _homeMem.at = Date.now();
+            // Tavsiyalardagi yetishmayotgan rasmlarni olib kelish
+            fillImages(
+              list,
+              (id, patch) => {
+                const merge = (arr: any[]) =>
+                  arr.map((x) => (String(x.id) === id ? { ...x, ...patch } : x));
+                setRecs(merge);
+                if (_homeMem.recs) _homeMem.recs = merge(_homeMem.recs);
+              },
+              () => requestRef.current === requestId
+            );
           })
         )
         .catch(() => safe(() => setRecs([])))
