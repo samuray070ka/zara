@@ -15,6 +15,8 @@ import zarramarketLogo from "../assets/images/zarramarket-logo.png";
 
 type FinalizeMap = Record<number, "delivered" | "returned">;
 type HubTab = "new" | "confirmed" | "history";
+/** Oddiy kuryer tablar */
+type CourierTab = "new" | "active" | "history";
 
 const RECEIPT_SELLER_NAME = "ZarraMarket";
 
@@ -297,6 +299,7 @@ export default function Courier() {
   const [hubTab, setHubTab] = useState<HubTab>("new");
   const [hubExtra, setHubExtra] = useState<{ taken: any[] | null; history: any[] | null }>({ taken: null, history: null });
   const [mapOrderId, setMapOrderId] = useState<string | null>(null);
+  const [courierTab, setCourierTab] = useState<CourierTab>("new");
 
   const load = useCallback(async () => {
     const tasks: Promise<any>[] = [
@@ -362,6 +365,7 @@ export default function Courier() {
   const accept = async (oid: string) => {
     try {
       await api(`/courier/orders/${oid}/accept`, { method: "POST" });
+      setCourierTab("active");
     } catch (e: any) {
       Alert.alert("Xatolik", e?.message || "Qabul qilib bo'lmadi");
     }
@@ -474,7 +478,29 @@ export default function Courier() {
     setSavingFinalize(false);
   };
 
-  const active = mine.filter((o) => o.status === "courier");
+  const active = mine.filter((o) => {
+    const s = String(o?.status || "");
+    return s === "courier" || s === "packing" || s === "confirmed";
+  });
+  const historyMine = mine.filter((o) => {
+    const s = String(o?.status || "");
+    return s === "delivered" || s === "cancelled";
+  });
+
+  const courierLists = useMemo(
+    () => ({
+      new: available || [],
+      active,
+      history: historyMine,
+    }),
+    [available, active, historyMine]
+  );
+
+  const courierTabs: { key: CourierTab; label: string; empty: string }[] = [
+    { key: "new", label: "Yangi buyurtmalar", empty: "Hozircha yangi taklif yo'q (admin kuryer chek chiqargach chiqadi)" },
+    { key: "active", label: "Yetkazilmoqda", empty: "Aktiv yetkazish yo'q" },
+    { key: "history", label: "Tarix", empty: "Hali yetkazishlar yo'q" },
+  ];
 
   const printReceipt = (order: any) => {
     if (Platform.OS !== "web" || typeof window === "undefined") return;
@@ -710,61 +736,6 @@ export default function Courier() {
         {stats?.zone && <Text style={st.zone}>📍 Zona: {stats.zone}</Text>}
         {stats?.stats_reset_at && <Text style={st.resetInfo}>Statistika admin tomonidan yangilangan: {new Date(stats.stats_reset_at).toLocaleString()}</Text>}
 
-        {!isHub && <Text style={st.secTitle}>Aktiv yetkazishlarim ({active.length})</Text>}
-        {!isHub && active.length === 0 && <Text style={st.empty}>Aktiv yetkazish yo'q</Text>}
-        {!isHub && active.map((o) => (
-          <View key={o.id} style={[st.card, { borderColor: C.brandDark, borderWidth: 1.5 }]}>
-            <Text style={st.orderNum}>{o.number} • {fmt(o.total)}</Text>
-            <View style={st.routeRow}>
-              <View style={st.routeDot} />
-              <Text style={st.meta}>A: {o.shop_name} (do'kondan olish)</Text>
-              <Pressable testID={`courier-open-pickup-${o.id}`} style={st.mapMini} onPress={() => openShop(o)}>
-                <Ionicons name="map" size={12} color={C.brandDark} />
-                <Text style={st.mapMiniTxt}>Xaritada</Text>
-              </Pressable>
-            </View>
-            <View style={st.routeRow}>
-              <View style={[st.routeDot, { backgroundColor: C.error }]} />
-              <Text style={st.meta}>B: {o.address_text}</Text>
-              <Pressable testID={`courier-open-delivery-${o.id}`} style={st.mapMini} onPress={() => openDest(o)}>
-                <Ionicons name="map" size={12} color={C.error} />
-                <Text style={[st.mapMiniTxt, { color: C.error }]}>Xaritada</Text>
-              </Pressable>
-            </View>
-            {o.location_approx && <Text style={st.approxTxt}>⚠️ Yetkazish nuqtasi taxminiy (haridor GPS kiritmagan)</Text>}
-            <Text style={st.meta}>👤 {o.client_name} • {o.client_phone}</Text>
-            <Text style={st.itemHeader}>Mahsulotlar</Text>
-            <ItemLines items={o.items || []} compact />
-            {expandedCardId === o.id ? (
-              <ReceiptPreview order={o} onPrint={() => printReceipt(o)} />
-            ) : (
-              <Pressable onPress={() => setExpandedCardId(o.id)} style={{ marginTop: 8, paddingVertical: 8 }}>
-                <Text style={{ color: C.brandDark, fontWeight: "800", fontSize: 12 }}>Chekni korish / ochish</Text>
-              </Pressable>
-            )}
-            {!!o.delivery_eta_days && <Text style={st.resetInfo}>Taxminiy yetib borish: {o.delivery_eta_days} kun</Text>}
-            {!!o.can_cancel_courier && <Text style={st.resetInfo}>Bekor qilish mumkin: {o.courier_cancel_deadline ? new Date(o.courier_cancel_deadline).toLocaleString() : "1 soat ichida"}</Text>}
-            <View style={{ flexDirection: "row", gap: S.sm, marginTop: S.md, flexWrap: "wrap" }}>
-              <Pressable testID={`courier-map-${o.id}`} style={[st.btn, { flex: 1, backgroundColor: C.inverse, flexDirection: "row", justifyContent: "center", gap: 6 }]} onPress={() => openRoute(o)}>
-                <Ionicons name="navigate" size={16} color="#fff" />
-                <Text style={st.btnTxt}>Marshrut A→B</Text>
-              </Pressable>
-              <Pressable testID={`courier-delivered-${o.id}`} style={[st.btn, { flex: 1, backgroundColor: C.success }]} onPress={() => openFinalizeModal(o)}>
-                <Text style={st.btnTxt}>Yetkazdim ✓</Text>
-              </Pressable>
-              {o.can_cancel_courier && (
-                <Pressable
-                  testID={`courier-cancel-${o.id}`}
-                  style={[st.btn, { flexBasis: "100%", backgroundColor: C.error }]}
-                  onPress={() => cancelTakenOrder(o.id)}
-                >
-                  <Text style={st.btnTxt}>Qabulni bekor qilish</Text>
-                </Pressable>
-              )}
-            </View>
-          </View>
-        ))}
-
         {isHub ? (
           <>
             <View style={st.tabs}>
@@ -788,88 +759,316 @@ export default function Courier() {
           </>
         ) : (
           <>
-            <Text style={st.secTitle}>Yangi takliflar ({available.length})</Text>
-            {!online && <Text style={st.empty}>Takliflarni ko'rish uchun Onlayn rejimga o'ting</Text>}
-            {online && available.length === 0 && <Text style={st.empty}>Hozircha yangi taklif yo'q (admin kuryer chek chiqargach chiqadi)</Text>}
-            {online && available.map((o, i) => (
-              <Animated.View key={o.id} entering={i < 6 ? FadeInDown.delay(i * 40).springify() : undefined} style={st.card}>
-                <Text style={st.orderNum}>{o.number}</Text>
-                <View style={st.routeRow}>
-                  <View style={st.routeDot} />
-                  <Text style={st.meta}>A: {o.shop_name} (sotuvchi)</Text>
-                  <Pressable testID={`courier-open-pickup-${o.id}`} style={st.mapMini} onPress={() => openShop(o)}>
-                    <Ionicons name="map" size={12} color={C.brandDark} />
-                    <Text style={st.mapMiniTxt}>Xaritada</Text>
+            {/* Oddiy kuryer: 3 sahifa */}
+            <View style={st.tabs}>
+              {courierTabs.map((t) => {
+                const selected = courierTab === t.key;
+                return (
+                  <Pressable
+                    key={t.key}
+                    testID={`courier-tab-${t.key}`}
+                    style={[st.tab, selected && st.tabActive]}
+                    onPress={() => setCourierTab(t.key)}
+                  >
+                    <Text style={[st.tabCount, selected && { color: "#fff" }]}>
+                      {courierLists[t.key].length}
+                    </Text>
+                    <Text style={[st.tabLabel, selected && { color: "#fff" }]}>{t.label}</Text>
                   </Pressable>
-                </View>
-                <View style={st.routeRow}>
-                  <View style={[st.routeDot, { backgroundColor: C.error }]} />
-                  <Text style={st.meta}>B: {o.address_text}</Text>
-                  <Pressable testID={`courier-open-delivery-${o.id}`} style={st.mapMini} onPress={() => openDest(o)}>
-                    <Ionicons name="map" size={12} color={C.error} />
-                    <Text style={[st.mapMiniTxt, { color: C.error }]}>Xaritada</Text>
-                  </Pressable>
-                </View>
-                {o.location_approx && <Text style={st.approxTxt}>⚠️ Yetkazish nuqtasi taxminiy (haridor GPS kiritmagan)</Text>}
-                <Text style={st.itemHeader}>Buyurtma ichidagi mahsulotlar</Text>
-                <ItemLines items={o.items || []} compact />
-                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginTop: S.sm, gap: S.sm }}>
-                  <Text style={{ fontWeight: "900", color: C.brandDark }}>Haq: {fmt(o.delivery_fee || 15000)}</Text>
-                  <View style={{ flexDirection: "row", gap: S.sm }}>
-                    <Pressable testID={`courier-map-preview-${o.id}`} style={st.iconBtn} onPress={() => openRoute(o)}>
-                      <Ionicons name="navigate-outline" size={17} color={C.onSurface} />
-                    </Pressable>
-                    <Pressable testID={`courier-accept-${o.id}`} style={st.btn} onPress={() => accept(o.id)}>
-                      <Text style={st.btnTxt}>Qabul qilish</Text>
-                    </Pressable>
+                );
+              })}
+            </View>
+
+            {/* ——— YANGI BUYURTMALAR ——— */}
+            {courierTab === "new" && (
+              <>
+                {!online && (
+                  <Text style={[st.empty, { marginBottom: S.sm }]}>
+                    Takliflarni ko'rish uchun Onlayn rejimga o'ting
+                  </Text>
+                )}
+                {online && courierLists.new.length === 0 && (
+                  <Text style={st.empty}>{courierTabs[0].empty}</Text>
+                )}
+                {online &&
+                  courierLists.new.map((o, i) => (
+                    <Animated.View
+                      key={o.id}
+                      entering={i < 6 ? FadeInDown.delay(i * 40).springify() : undefined}
+                      style={st.card}
+                    >
+                      <Text style={st.orderNum}>{o.number}</Text>
+                      <View style={st.routeRow}>
+                        <View style={st.routeDot} />
+                        <Text style={st.meta}>A: {o.shop_name} (sotuvchi)</Text>
+                        <Pressable
+                          testID={`courier-open-pickup-${o.id}`}
+                          style={st.mapMini}
+                          onPress={() => openShop(o)}
+                        >
+                          <Ionicons name="map" size={12} color={C.brandDark} />
+                          <Text style={st.mapMiniTxt}>Xaritada</Text>
+                        </Pressable>
+                      </View>
+                      <View style={st.routeRow}>
+                        <View style={[st.routeDot, { backgroundColor: C.error }]} />
+                        <Text style={st.meta}>B: {o.address_text}</Text>
+                        <Pressable
+                          testID={`courier-open-delivery-${o.id}`}
+                          style={st.mapMini}
+                          onPress={() => openDest(o)}
+                        >
+                          <Ionicons name="map" size={12} color={C.error} />
+                          <Text style={[st.mapMiniTxt, { color: C.error }]}>Xaritada</Text>
+                        </Pressable>
+                      </View>
+                      {o.location_approx && (
+                        <Text style={st.approxTxt}>
+                          ⚠️ Yetkazish nuqtasi taxminiy (haridor GPS kiritmagan)
+                        </Text>
+                      )}
+                      <Text style={st.itemHeader}>Buyurtma ichidagi mahsulotlar</Text>
+                      <ItemLines items={o.items || []} compact />
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          marginTop: S.sm,
+                          gap: S.sm,
+                        }}
+                      >
+                        <Text style={{ fontWeight: "900", color: C.brandDark }}>
+                          Haq: {fmt(o.delivery_fee || 15000)}
+                        </Text>
+                        <View style={{ flexDirection: "row", gap: S.sm }}>
+                          <Pressable
+                            testID={`courier-map-preview-${o.id}`}
+                            style={st.iconBtn}
+                            onPress={() => openRoute(o)}
+                          >
+                            <Ionicons name="navigate-outline" size={17} color={C.onSurface} />
+                          </Pressable>
+                          <Pressable
+                            testID={`courier-accept-${o.id}`}
+                            style={st.btn}
+                            onPress={() => accept(o.id)}
+                          >
+                            <Text style={st.btnTxt}>Qabul qilish</Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    </Animated.View>
+                  ))}
+              </>
+            )}
+
+            {/* ——— YETKAZIB BORAYOTGAN ——— */}
+            {courierTab === "active" && (
+              <>
+                {courierLists.active.length === 0 && (
+                  <Text style={st.empty}>{courierTabs[1].empty}</Text>
+                )}
+                {courierLists.active.map((o) => (
+                  <View
+                    key={o.id}
+                    style={[st.card, { borderColor: C.brandDark, borderWidth: 1.5 }]}
+                  >
+                    <Text style={st.orderNum}>
+                      {o.number} • {fmt(o.total)}
+                    </Text>
+                    <View style={st.routeRow}>
+                      <View style={st.routeDot} />
+                      <Text style={st.meta}>A: {o.shop_name} (do'kondan olish)</Text>
+                      <Pressable
+                        testID={`courier-open-pickup-${o.id}`}
+                        style={st.mapMini}
+                        onPress={() => openShop(o)}
+                      >
+                        <Ionicons name="map" size={12} color={C.brandDark} />
+                        <Text style={st.mapMiniTxt}>Xaritada</Text>
+                      </Pressable>
+                    </View>
+                    <View style={st.routeRow}>
+                      <View style={[st.routeDot, { backgroundColor: C.error }]} />
+                      <Text style={st.meta}>B: {o.address_text}</Text>
+                      <Pressable
+                        testID={`courier-open-delivery-${o.id}`}
+                        style={st.mapMini}
+                        onPress={() => openDest(o)}
+                      >
+                        <Ionicons name="map" size={12} color={C.error} />
+                        <Text style={[st.mapMiniTxt, { color: C.error }]}>Xaritada</Text>
+                      </Pressable>
+                    </View>
+                    {o.location_approx && (
+                      <Text style={st.approxTxt}>
+                        ⚠️ Yetkazish nuqtasi taxminiy (haridor GPS kiritmagan)
+                      </Text>
+                    )}
+                    <Text style={st.meta}>
+                      👤 {o.client_name} • {o.client_phone}
+                    </Text>
+                    <Text style={st.itemHeader}>Mahsulotlar</Text>
+                    <ItemLines items={o.items || []} compact />
+                    {expandedCardId === o.id ? (
+                      <ReceiptPreview order={o} onPrint={() => printReceipt(o)} />
+                    ) : (
+                      <Pressable
+                        onPress={() => setExpandedCardId(o.id)}
+                        style={{ marginTop: 8, paddingVertical: 8 }}
+                      >
+                        <Text style={{ color: C.brandDark, fontWeight: "800", fontSize: 12 }}>
+                          Chekni korish / ochish
+                        </Text>
+                      </Pressable>
+                    )}
+                    {!!o.delivery_eta_days && (
+                      <Text style={st.resetInfo}>
+                        Taxminiy yetib borish: {o.delivery_eta_days} kun
+                      </Text>
+                    )}
+                    {!!o.can_cancel_courier && (
+                      <Text style={st.resetInfo}>
+                        Bekor qilish mumkin:{" "}
+                        {o.courier_cancel_deadline
+                          ? new Date(o.courier_cancel_deadline).toLocaleString()
+                          : "1 soat ichida"}
+                      </Text>
+                    )}
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        gap: S.sm,
+                        marginTop: S.md,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <Pressable
+                        testID={`courier-map-${o.id}`}
+                        style={[
+                          st.btn,
+                          {
+                            flex: 1,
+                            backgroundColor: C.inverse,
+                            flexDirection: "row",
+                            justifyContent: "center",
+                            gap: 6,
+                          },
+                        ]}
+                        onPress={() => openRoute(o)}
+                      >
+                        <Ionicons name="navigate" size={16} color="#fff" />
+                        <Text style={st.btnTxt}>Marshrut A→B</Text>
+                      </Pressable>
+                      <Pressable
+                        testID={`courier-delivered-${o.id}`}
+                        style={[st.btn, { flex: 1, backgroundColor: C.success }]}
+                        onPress={() => openFinalizeModal(o)}
+                      >
+                        <Text style={st.btnTxt}>Yetkazdim ✓</Text>
+                      </Pressable>
+                      {o.can_cancel_courier && (
+                        <Pressable
+                          testID={`courier-cancel-${o.id}`}
+                          style={[st.btn, { flexBasis: "100%", backgroundColor: C.error }]}
+                          onPress={() => cancelTakenOrder(o.id)}
+                        >
+                          <Text style={st.btnTxt}>Qabulni bekor qilish</Text>
+                        </Pressable>
+                      )}
+                    </View>
                   </View>
-                </View>
-              </Animated.View>
-            ))}
+                ))}
+              </>
+            )}
+
+            {/* ——— TARIX ——— */}
+            {courierTab === "history" && (
+              <>
+                {courierLists.history.length === 0 && (
+                  <Text style={st.empty}>{courierTabs[2].empty}</Text>
+                )}
+                {courierLists.history.map((o) => {
+                  const expanded = expandedHistoryId === o.id;
+                  const itemsCount = (o.items || []).length;
+                  const isCancelled = String(o.status) === "cancelled";
+                  return (
+                    <View key={o.id} style={[st.card, { opacity: 0.95 }]}>
+                      <Pressable
+                        onPress={() => setExpandedHistoryId(expanded ? null : o.id)}
+                        style={{ flexDirection: "row", alignItems: "center", gap: 8 }}
+                      >
+                        <View style={{ flex: 1 }}>
+                          <View
+                            style={{
+                              flexDirection: "row",
+                              justifyContent: "space-between",
+                              gap: S.sm,
+                              alignItems: "center",
+                            }}
+                          >
+                            <Text style={st.orderNum}>{o.number}</Text>
+                            <Text
+                              style={{
+                                color: isCancelled ? C.error : C.success,
+                                fontWeight: "800",
+                                fontSize: 12,
+                              }}
+                            >
+                              {isCancelled ? "Bekor qilindi" : "✓ Yetkazildi"}
+                            </Text>
+                          </View>
+                          <Text style={st.meta} numberOfLines={expanded ? 4 : 1}>
+                            {o.address_text}
+                          </Text>
+                          {!expanded && (
+                            <Text
+                              style={[
+                                st.meta,
+                                { fontWeight: "800", color: C.brandDark, marginTop: 4 },
+                              ]}
+                            >
+                              {fmt(o.total || 0)}
+                              {itemsCount ? ` • ${itemsCount} ta mahsulot` : ""}
+                              {o.returned_items_count
+                                ? ` • Qaytgan: ${o.returned_items_count}`
+                                : ""}
+                            </Text>
+                          )}
+                        </View>
+                        <Ionicons
+                          name={expanded ? "chevron-up" : "chevron-down"}
+                          size={20}
+                          color={C.muted}
+                        />
+                      </Pressable>
+                      {expanded && (
+                        <View style={{ marginTop: S.sm }}>
+                          {!!o.returned_items_count && (
+                            <Text style={st.returnSummary}>
+                              Qaytgan mahsulotlar: {o.returned_items_count} ta
+                            </Text>
+                          )}
+                          <ItemLines items={o.items || []} compact />
+                          <Text
+                            style={[
+                              st.meta,
+                              { fontWeight: "800", color: C.brandDark, marginTop: 6 },
+                            ]}
+                          >
+                            Yakuniy buyurtma summasi: {fmt(o.total || 0)}
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+                  );
+                })}
+              </>
+            )}
           </>
         )}
 
-        {!isHub && <Text style={st.secTitle}>Tarix</Text>}
-        {!isHub && mine.filter((o) => o.status === "delivered").length === 0 && <Text style={st.empty}>Hali yetkazishlar yo'q</Text>}
-        {!isHub && mine.filter((o) => o.status === "delivered").map((o) => {
-          const expanded = expandedHistoryId === o.id;
-          const itemsCount = (o.items || []).length;
-          return (
-          <View key={o.id} style={[st.card, { opacity: 0.95 }]}>
-            <Pressable
-              onPress={() => setExpandedHistoryId(expanded ? null : o.id)}
-              style={{ flexDirection: "row", alignItems: "center", gap: 8 }}
-            >
-              <View style={{ flex: 1 }}>
-                <View style={{ flexDirection: "row", justifyContent: "space-between", gap: S.sm, alignItems: "center" }}>
-                  <Text style={st.orderNum}>{o.number}</Text>
-                  <Text style={{ color: C.success, fontWeight: "800", fontSize: 12 }}>✓ Yetkazildi</Text>
-                </View>
-                <Text style={st.meta} numberOfLines={expanded ? 4 : 1}>{o.address_text}</Text>
-                {!expanded && (
-                  <Text style={[st.meta, { fontWeight: "800", color: C.brandDark, marginTop: 4 }]}>
-                    {fmt(o.total || 0)}
-                    {itemsCount ? ` • ${itemsCount} ta mahsulot` : ""}
-                    {o.returned_items_count ? ` • Qaytgan: ${o.returned_items_count}` : ""}
-                  </Text>
-                )}
-              </View>
-              <Ionicons name={expanded ? "chevron-up" : "chevron-down"} size={20} color={C.muted} />
-            </Pressable>
-            {expanded && (
-              <View style={{ marginTop: S.sm }}>
-                {!!o.returned_items_count && (
-                  <Text style={st.returnSummary}>Qaytgan mahsulotlar: {o.returned_items_count} ta</Text>
-                )}
-                <ItemLines items={o.items || []} compact />
-                <Text style={[st.meta, { fontWeight: "800", color: C.brandDark, marginTop: 6 }]}>
-                  Yakuniy buyurtma summasi: {fmt(o.total || 0)}
-                </Text>
-              </View>
-            )}
-          </View>
-          );
-        })}
       </ScrollView>
 
       <Modal visible={!!finalizingOrder} transparent animationType="slide" onRequestClose={closeFinalizeModal}>
